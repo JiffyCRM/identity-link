@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	identityv1 "github.com/JiffyCRM/identity-link/api/identity/v1"
+	"github.com/JiffyCRM/identity-link/internal/auth"
 )
 
 func NewGRPCServer(identityService identityv1.IdentityServiceServer, logger *slog.Logger) (*grpc.Server, *health.Server) {
@@ -24,6 +25,7 @@ func NewGRPCServer(identityService identityv1.IdentityServiceServer, logger *slo
 		grpc.ChainUnaryInterceptor(
 			recoveryInterceptor(logger),
 			loggingInterceptor(logger),
+			auth.UnaryServerInterceptor(),
 		),
 	)
 

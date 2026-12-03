@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	identityv1 "github.com/JiffyCRM/identity-link/api/identity/v1"
+	"github.com/JiffyCRM/identity-link/internal/auth"
 	"github.com/JiffyCRM/identity-link/internal/hash"
 	"github.com/JiffyCRM/identity-link/internal/store"
 )
@@ -103,6 +104,16 @@ func (s *IdentityService) LinkProvider(ctx context.Context, req *identityv1.Link
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+
+	// Only the authenticated user may link a provider to their own account.
+	authUserID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "x-user-id metadata is required")
+	}
+	if authUserID != userID {
+		return nil, status.Error(codes.PermissionDenied, "cannot link a provider to another user's account")
+	}
+
 	provider, err := normalizeProvider(req.GetProvider())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -127,6 +138,16 @@ func (s *IdentityService) UnlinkProvider(ctx context.Context, req *identityv1.Un
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
+
+	// Only the authenticated user may unlink a provider from their own account.
+	authUserID, ok := auth.UserIDFromContext(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "x-user-id metadata is required")
+	}
+	if authUserID != userID {
+		return nil, status.Error(codes.PermissionDenied, "cannot unlink a provider from another user's account")
+	}
+
 	provider, err := normalizeProvider(req.GetProvider())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())

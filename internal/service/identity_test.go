@@ -13,10 +13,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	identityv1 "github.com/JiffyCRM/identity-link/api/identity/v1"
+	"github.com/JiffyCRM/identity-link/internal/auth"
 	"github.com/JiffyCRM/identity-link/internal/hash"
 	"github.com/JiffyCRM/identity-link/internal/service"
 	"github.com/JiffyCRM/identity-link/internal/store"
@@ -90,7 +92,9 @@ func newClient(t *testing.T, fake store.Store) identityv1.IdentityServiceClient 
 	identityService := service.New(fake, hasher, logger)
 
 	listener := bufconn.Listen(1024 * 1024)
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(auth.UnaryServerInterceptor()),
+	)
 	identityv1.RegisterIdentityServiceServer(grpcServer, identityService)
 
 	go func() {
@@ -124,7 +128,9 @@ func requireCode(t *testing.T, err error, want codes.Code) {
 
 func TestValidationErrors(t *testing.T) {
 	client := newClient(t, &fakeStore{})
-	ctx := context.Background()
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{uuid.New().String()},
+	})
 
 	t.Run("empty provider", func(t *testing.T) {
 		_, err := client.GetOrCreate(ctx, &identityv1.GetOrCreateRequest{
@@ -209,11 +215,15 @@ func TestGetOrCreateNormalizesInput(t *testing.T) {
 
 func TestFindByEmailNotFound(t *testing.T) {
 	client := newClient(t, &fakeStore{})
-	_, err := client.FindByEmail(context.Background(), &identityv1.FindByEmailRequest{Email: "missing@example.com"})
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{uuid.New().String()},
+	})
+	_, err := client.FindByEmail(ctx, &identityv1.FindByEmailRequest{Email: "missing@example.com"})
 	requireCode(t, err, codes.NotFound)
 }
 
 func TestLinkProviderEmailMismatch(t *testing.T) {
+	userID := uuid.New()
 	fake := &fakeStore{
 		linkProvider: func(context.Context, uuid.UUID, string, string, []byte) (store.User, error) {
 			return store.User{}, store.ErrEmailMismatch
@@ -221,8 +231,12 @@ func TestLinkProviderEmailMismatch(t *testing.T) {
 	}
 	client := newClient(t, fake)
 
-	_, err := client.LinkProvider(context.Background(), &identityv1.LinkProviderRequest{
-		UserId:          uuid.New().String(),
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{userID.String()},
+	})
+
+	_, err := client.LinkProvider(ctx, &identityv1.LinkProviderRequest{
+		UserId:          userID.String(),
 		Provider:        "github",
 		ProviderSubject: "subject",
 		Email:           "user@example.com",
@@ -231,6 +245,7 @@ func TestLinkProviderEmailMismatch(t *testing.T) {
 }
 
 func TestUnlinkProviderNotFound(t *testing.T) {
+	userID := uuid.New()
 	fake := &fakeStore{
 		unlink: func(context.Context, uuid.UUID, string, string) error {
 			return store.ErrProviderNotLinked
@@ -238,12 +253,78 @@ func TestUnlinkProviderNotFound(t *testing.T) {
 	}
 	client := newClient(t, fake)
 
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{userID.String()},
+	})
+
+	_, err := client.UnlinkProvider(ctx, &identityv1.UnlinkProviderRequest{
+		UserId:          userID.String(),
+		Provider:        "github",
+		ProviderSubject: "subject",
+	})
+	requireCode(t, err, codes.NotFound)
+}
+
+func TestLinkProviderRejectsOtherUser(t *testing.T) {
+	callerID := uuid.New()
+	targetID := uuid.New()
+	fake := &fakeStore{}
+	client := newClient(t, fake)
+
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{callerID.String()},
+	})
+
+	_, err := client.LinkProvider(ctx, &identityv1.LinkProviderRequest{
+		UserId:          targetID.String(),
+		Provider:        "github",
+		ProviderSubject: "subject",
+		Email:           "user@example.com",
+	})
+	requireCode(t, err, codes.PermissionDenied)
+}
+
+func TestUnlinkProviderRejectsOtherUser(t *testing.T) {
+	callerID := uuid.New()
+	targetID := uuid.New()
+	fake := &fakeStore{}
+	client := newClient(t, fake)
+
+	ctx := metadata.NewOutgoingContext(context.Background(), metadata.MD{
+		"x-user-id": []string{callerID.String()},
+	})
+
+	_, err := client.UnlinkProvider(ctx, &identityv1.UnlinkProviderRequest{
+		UserId:          targetID.String(),
+		Provider:        "github",
+		ProviderSubject: "subject",
+	})
+	requireCode(t, err, codes.PermissionDenied)
+}
+
+func TestLinkProviderRequiresAuth(t *testing.T) {
+	fake := &fakeStore{}
+	client := newClient(t, fake)
+
+	_, err := client.LinkProvider(context.Background(), &identityv1.LinkProviderRequest{
+		UserId:          uuid.New().String(),
+		Provider:        "github",
+		ProviderSubject: "subject",
+		Email:           "user@example.com",
+	})
+	requireCode(t, err, codes.Unauthenticated)
+}
+
+func TestUnlinkProviderRequiresAuth(t *testing.T) {
+	fake := &fakeStore{}
+	client := newClient(t, fake)
+
 	_, err := client.UnlinkProvider(context.Background(), &identityv1.UnlinkProviderRequest{
 		UserId:          uuid.New().String(),
 		Provider:        "github",
 		ProviderSubject: "subject",
 	})
-	requireCode(t, err, codes.NotFound)
+	requireCode(t, err, codes.Unauthenticated)
 }
 
 func TestInternalErrorsAreNotLeaked(t *testing.T) {
