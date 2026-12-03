@@ -20,12 +20,12 @@ RUN mkdir -p /out \
 
 FROM alpine:3.22
 
-RUN addgroup -S -g 65532 identity \
-    && adduser -S -u 65532 -G identity identity
+RUN addgroup -S identity \
+    && adduser -S -G identity identity
 
 COPY --from=build /out/identity-link /usr/local/bin/identity-link
 COPY --from=build /out/identity-link-migrate /usr/local/bin/identity-link-migrate
 
-USER 65532:65532
+USER identity
 EXPOSE 50051
 ENTRYPOINT ["/usr/local/bin/identity-link"]
